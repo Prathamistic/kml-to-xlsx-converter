@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>KML to XLSX Converter</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    :root {
+      --bg: #f7f6f2;
+      --surface: #ffffff;
+      --accent: #01696f;
+      --accent-dark: #0c4e54;
+      --text: #222222;
+      --muted: #666666;
+      --border: #dddddd;
+      --radius: 10px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      min-height: 100vh;
+      align-items: center;
+      justify-content: center;
+    }
+    .app {
+      background: var(--surface);
+      padding: 24px 24px 20px;
+      border-radius: var(--radius);
+      box-shadow: 0 10px 30px rgba(0,0,0,0.08);
+      max-width: 720px;
+      width: 100%;
+      margin: 16px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 1.4rem;
+    }
+    p.desc {
+      margin: 0 0 16px;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+    label {
+      display: block;
+      font-size: 0.9rem;
+      margin-bottom: 8px;
+      font-weight: 500;
+    }
+    input[type="file"] {
+      display: block;
+      width: 100%;
+      padding: 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #fafafa;
+      font-size: 0.9rem;
+    }
+    .actions {
+      margin-top: 16px;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    button {
+      border: none;
+      border-radius: 999px;
+      padding: 8px 18px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 0.95rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      box-shadow: 0 2px 5px rgba(0,0,0,0.15);
+      transition: background 0.15s ease, transform 0.1s ease, box-shadow 0.1s ease;
+    }
+    button:hover {
+      background: var(--accent-dark);
+      transform: translateY(-1px);
+      box-shadow: 0 4px 9px rgba(0,0,0,0.18);
+    }
+    button:active {
+      transform: translateY(0);
+      box-shadow: 0 1px 3px rgba(0,0,0,0.15);
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+      box-shadow: none;
+      transform: none;
+    }
+    .status {
+      margin-top: 10px;
+      font-size: 0.85rem;
+      min-height: 1.2em;
+      color: var(--muted);
+      white-space: pre-line;
+    }
+    .status.error { color: #b00020; }
+    .status.success { color: #0d7a3d; }
+    .hint {
+      margin-top: 12px;
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+    code { font-family: "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+    @media (max-width: 600px) {
+      .app { padding: 18px 16px 16px; }
+      h1 { font-size: 1.2rem; }
+    }
+  </style>
+  <!-- SheetJS for XLSX generation -->
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+</head>
+<body>
+  <div class="app">
+    <h1>KML → Excel (Schools)</h1>
+    <p class="desc">Upload a KML file with school placemarks. This tool will extract fields and download an Excel (<code>.xlsx</code>) file with schools grouped by area.</p>
+
+    <label for="kmlFile">KML file</label>
+    <input type="file" id="kmlFile" accept=".kml" />
+
+    <div class="actions">
+      <button id="convertBtn">Convert to XLSX</button>
+      <span id="fileName" style="font-size:0.8rem;color:var(--muted);"></span>
+    </div>
+
+    <div id="status" class="status"></div>
+    <div class="hint">
+      Required columns in output: School Name, Area, Email, Phone, School Type, Socials, Google Maps link, Lowest Class, Highest Class, Address, plus all original KML attributes.
+    </div>
+  </div>
+
+  <script>
+    const fileInput = document.getElementById('kmlFile');
+    const convertBtn = document.getElementById('convertBtn');
+    const statusEl = document.getElementById('status');
+    const fileNameEl = document.getElementById('fileName');
+
+    function setStatus(msg, type = '') {
+      statusEl.textContent = msg;
+      statusEl.className = 'status ' + (type || '');
+    }
+
+    fileInput.addEventListener('change', () => {
+      if (fileInput.files && fileInput.files[0]) {
+        fileNameEl.textContent = fileInput.files[0].name;
+      } else {
+        fileNameEl.textContent = '';
+      }
+      setStatus('');
+    });
+
+    function parseExtendedData(placemark) {
+      const data = {};
+      const ext = placemark.getElementsByTagName('ExtendedData')[0];
+      if (!ext) return data;
+
+      // <Data name=""><value>...</value></Data>
+      const dataNodes = ext.getElementsByTagName('Data');
+      for (let i = 0; i < dataNodes.length; i++) {
+        const node = dataNodes[i];
+        const name = node.getAttribute('name');
+        if (!name) continue;
+        const valEl = node.getElementsByTagName('value')[0];
+        const val = valEl && valEl.textContent ? valEl.textContent.trim() : '';
+        data[name] = val;
+      }
+
+      // <SimpleData name="">...</SimpleData>
+      const simpleNodes = ext.getElementsByTagName('SimpleData');
+      for (let i = 0; i < simpleNodes.length; i++) {
+        const node = simpleNodes[i];
+        const name = node.getAttribute('name');
+        if (!name) continue;
+        const val = node.textContent ? node.textContent.trim() : '';
+        data[name] = val;
+      }
+
+      return data;
+    }
+
+    function parsePointCoordinates(placemark) {
+      // Use first <coordinates> found under this placemark
+      const coordEl = placemark.getElementsByTagName('coordinates')[0];
+      if (!coordEl || !coordEl.textContent) return { lat: '', lon: '', alt: '' };
+      const raw = coordEl.textContent.trim();
+      const first = raw.split(/\s+/)[0];
+      const parts = first.split(',');
+      if (parts.length < 2) return { lat: '', lon: '', alt: '' };
+      const lon = parts[0].trim();
+      const lat = parts[1].trim();
+      const alt = parts.length > 2 ? parts[2].trim() : '';
+      return { lat, lon, alt };
+    }
+
+    function buildGoogleMapsLink(lat, lon) {
+      if (!lat || !lon) return '';
+      return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(lat + ',' + lon)}`;
+    }
+
+    function extractSchoolRowsFromDoc(doc) {
+      const placemarks = doc.getElementsByTagName('Placemark');
+      const rows = [];
+      const allExtKeys = new Set();
+
+      for (let i = 0; i < placemarks.length; i++) {
+        const pm = placemarks[i];
+        const row = {};
+
+        const nameEl = pm.getElementsByTagName('name')[0];
+        const descEl = pm.getElementsByTagName('description')[0];
+        const addrEl = pm.getElementsByTagName('address')[0];
+
+        const rawName = nameEl && nameEl.textContent ? nameEl.textContent.trim() : '';
+        const rawDesc = descEl && descEl.textContent ? descEl.textContent.trim() : '';
+        const rawAddr = addrEl && addrEl.textContent ? addrEl.textContent.trim() : '';
+
+        const { lat, lon, alt } = parsePointCoordinates(pm);
+        const gmaps = buildGoogleMapsLink(lat, lon);
+
+        const extData = parseExtendedData(pm);
+
+        const findKey = (candidates) => {
+          for (const cand of candidates) {
+            const lower = cand.toLowerCase();
+            for (const k in extData) {
+              if (k.toLowerCase() === lower) return k;
+            }
+          }
+          return null;
+        };
+
+        const k_area        = findKey(['Area', 'AREA', 'Zone', 'Ward', 'Locality']);
+        const k_email       = findKey(['Email', 'E-mail', 'Mail', 'School_Email']);
+        const k_phone       = findKey(['Phone', 'Phone_Number', 'Contact', 'Mobile']);
+        const k_type        = findKey(['School_Type', 'Type', 'Category']);
+        const k_socials     = findKey(['Website', 'Social', 'Facebook', 'Instagram', 'Twitter', 'URL']);
+        const k_low_class   = findKey(['Lowest_Class', 'Lower_Class', 'From_Class', 'Lower_Grade']);
+        const k_high_class  = findKey(['Highest_Class', 'Upper_Class', 'To_Class', 'Upper_Grade']);
+        const k_address_ext = findKey(['Address', 'ADDRESS', 'Addr', 'Location']);
+
+        row['School Name']   = rawName;
+        row['Area']          = k_area ? (extData[k_area] || '') : '';
+        row['Email']         = k_email ? (extData[k_email] || '') : '';
+        row['Phone']         = k_phone ? (extData[k_phone] || '') : '';
+        row['School Type']   = k_type ? (extData[k_type] || '') : '';
+        row['Socials']       = k_socials ? (extData[k_socials] || '') : '';
+        row['Google Maps']   = gmaps;
+        row['Lowest Class']  = k_low_class ? (extData[k_low_class] || '') : '';
+        row['Highest Class'] = k_high_class ? (extData[k_high_class] || '') : '';
+
+        if (k_address_ext) {
+          row['Address'] = extData[k_address_ext] || '';
+        } else if (rawAddr) {
+          row['Address'] = rawAddr;
+        } else {
+          row['Address'] = rawDesc;
+        }
+
+        row['Latitude']  = lat;
+        row['Longitude'] = lon;
+        row['Altitude']  = alt;
+
+        const mappedKeys = new Set([
+          k_area, k_email, k_phone, k_type,
+          k_socials, k_low_class, k_high_class, k_address_ext
+        ].filter(Boolean));
+
+        for (const k in extData) {
+          const colName = mappedKeys.has(k) ? ('ED_' + k) : k;
+          row[colName] = extData[k];
+          allExtKeys.add(colName);
+        }
+
+        rows.push(row);
+      }
+
+      return { rows, allExtKeys: Array.from(allExtKeys) };
+    }
+
+    function buildDataFrame(rows, allExtKeys) {
+      if (!rows.length) return { header: [], data: [] };
+
+      const primaryCols = [
+        'School Name', 'Area', 'Email', 'Phone', 'School Type',
+        'Socials', 'Google Maps', 'Lowest Class', 'Highest Class',
+        'Address', 'Latitude', 'Longitude', 'Altitude'
+      ];
+
+      const extraCols = allExtKeys.filter(k => !primaryCols.includes(k)).sort();
+      const cols = primaryCols.concat(extraCols);
+
+      // Sort rows by Area, then School Name
+      rows.sort((a, b) => {
+        const areaA = (a['Area'] || '').toLowerCase();
+        const areaB = (b['Area'] || '').toLowerCase();
+        if (areaA < areaB) return -1;
+        if (areaA > areaB) return 1;
+        const nameA = (a['School Name'] || '').toLowerCase();
+        const nameB = (b['School Name'] || '').toLowerCase();
+        if (nameA < nameB) return -1;
+        if (nameA > nameB) return 1;
+        return 0;
+      });
+
+      const data = rows.map(row => cols.map(c => row[c] || ''));
+      return { header: cols, data };
+    }
+
+    async function handleConvert() {
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) {
+        setStatus('Please select a .kml file first.', 'error');
+        return;
+      }
+
+      if (!window.XLSX) {
+        setStatus('XLSX library failed to load. Check your internet connection.', 'error');
+        return;
+      }
+
+      convertBtn.disabled = true;
+      setStatus('Reading and parsing KML file...');
+
+      try {
+        const text = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = e => resolve(e.target.result);
+          reader.onerror = e => reject(e);
+          reader.readAsText(file);
+        });
+
+        const parser = new DOMParser();
+        const doc = parser.parseFromString(text, 'application/xml');
+        const errorNode = doc.querySelector('parsererror');
+        if (errorNode) {
+          throw new Error('XML parse error in KML file.');
+        }
+
+        const { rows, allExtKeys } = extractSchoolRowsFromDoc(doc);
+        if (!rows.length) {
+          setStatus('No Placemark elements found in this KML.', 'error');
+          return;
+        }
+
+        const { header, data } = buildDataFrame(rows, allExtKeys);
+        const aoa = [header].concat(data);
+
+        const ws = XLSX.utils.aoa_to_sheet(aoa);
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, 'Schools');
+
+        const baseName = (file.name || 'schools').replace(/\.[^.]+$/, '');
+        const outName = baseName + '_schools.xlsx';
+
+        XLSX.writeFile(wb, outName);
+        setStatus(`Done! Download started as "${outName}".`, 'success');
+      } catch (err) {
+        console.error(err);
+        setStatus('Error: ' + (err.message || 'Unexpected error while converting KML.'), 'error');
+      } finally {
+        convertBtn.disabled = false;
+      }
+    }
+
+    convertBtn.addEventListener('click', handleConvert);
+  </script>
+</body>
+</html>
